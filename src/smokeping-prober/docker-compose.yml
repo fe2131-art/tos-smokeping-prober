@@ -1,0 +1,173 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Smokeping Prober v0.12.0 is a Prometheus
+    # style smokeping prober: it sends a series
+    # of ICMP echo pings to each target you
+    # configure and records the responses as
+    # Prometheus histogram metrics (request
+    # counts, response duration, TTL, duplicates
+    # and send/receive errors) at /metrics for
+    # your own Prometheus server to scrape.
+    # Packaged unmodified from the upstream
+    # author's official Docker Hub image
+    # superque/smokeping-prober:v0.12.0,
+    # version-pinned for amd64 and arm64
+    # (verified from the Docker Hub API), not
+    # latest. One container; no database. This
+    # is the prober only: it contains no
+    # Prometheus or Grafana, and as packaged it
+    # pings only 127.0.0.1 inside its own
+    # container until you edit the target list
+    # (see the setup notes below).
+    # Licence: Apache-2.0 (upstream LICENSE
+    # bundled verbatim as upstream-LICENSE.txt);
+    # Smokeping Prober is a trademark of its
+    # owners and the name is not used to endorse
+    # this package.
+    image: superque/smokeping-prober:v0.12.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # One mount: the whole app data folder is
+    # /config inside the container. It holds
+    # only smokeping_prober.yml, the target
+    # list seeded on first start (see the
+    # entrypoint below); the prober itself
+    # writes nothing else and keeps no history.
+    # Privacy: the target list reveals which
+    # hosts you monitor, so protect backups of
+    # the app data folder; deleting that folder
+    # deletes the target list.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__:/config
+    # Metrics page: http://<NAS>:18980/metrics
+    # (9374 inside the container; only this one
+    # port is published), landing page at
+    # http://<NAS>:18980/, health endpoint at
+    # /-/healthy. Point your Prometheus scrape
+    # job at the NAS address and this port.
+    # Authentication: NONE as packaged.
+    # Upstream can enable basic auth or TLS
+    # with an exporter-toolkit web configuration
+    # file (--web.config.file), but no
+    # credentials are packaged, so anyone who
+    # can reach the port can read every metric
+    # over plain HTTP, including the host names
+    # and IP addresses you monitor and their
+    # latency and loss, and can also POST to
+    # /-/reload to make the prober re-read its
+    # target list file. Keep this port on a
+    # trusted LAN only and never expose it to
+    # the internet or forward it through your
+    # router; if Prometheus runs elsewhere,
+    # reach the NAS over a VPN or your own
+    # authenticated HTTPS reverse proxy.
+    ports:
+      - "18980:9374"
+    # Setup (no secret is written in this
+    # file; the prober needs no credentials).
+    # On first start the entrypoint seeds
+    # smokeping_prober.yml in the app data
+    # folder (DockerAppData/__APP_ID__/) with a
+    # single target group: hosts ["127.0.0.1"],
+    # interval 5s, network ip4, protocol udp.
+    # To monitor your own hosts, edit that file
+    # in the TOS file manager: replace the host
+    # list with the host names or IP addresses
+    # to ping (one target group per interval /
+    # network / protocol combination, following
+    # the upstream YAML format), keep
+    # "protocol: udp" on every group (see the
+    # privilege note below), then restart the
+    # app. The file is also re-read on an HTTP
+    # POST to /-/reload. Do not delete the file
+    # while the app is stopped expecting the
+    # seed to return with your edits: a missing
+    # file is re-seeded with the 127.0.0.1
+    # default on the next start.
+    # Privilege note: upstream defaults to
+    # privileged raw ICMP (the --privileged
+    # flag defaults to true and its Docker
+    # example uses --privileged), which needs
+    # root or CAP_NET_RAW. This package does
+    # NOT use privileged mode, root, cap_add or
+    # host networking. Every seeded target
+    # group uses "protocol: udp", the upstream
+    # unprivileged mode: the same ICMP echo
+    # requests sent over a datagram ping socket
+    # (pro-bing SetPrivileged(false)), which
+    # needs no capability but does need the
+    # kernel sysctl net.ipv4.ping_group_range to
+    # include the process group (1000). The
+    # sysctls entry below asks Docker to set
+    # that range for this container's network
+    # namespace only. If your TOS ignores the
+    # sysctls entry and the host range excludes
+    # group 1000, the app still installs,
+    # starts and answers /metrics, but pings
+    # fail and smokeping_send_errors_total
+    # rises instead of responses being
+    # recorded; changing a target group to
+    # "protocol: icmp" would need privileged
+    # operation and is not supported by this
+    # package.
+    # Third-party API disclosure: the prober
+    # sends ICMP echo requests to exactly the
+    # targets in smokeping_prober.yml (as
+    # packaged only 127.0.0.1 inside the
+    # container, so nothing leaves the NAS
+    # until you configure targets) and resolves
+    # configured host names through your DNS
+    # resolver. The packets carry the NAS
+    # source IP address and a fixed-size
+    # payload; no credentials or personal data
+    # are sent. Nothing is sent to the prober
+    # author or this package's publisher, and
+    # there is no telemetry.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - HOME=/config
+      - GOMAXPROCS=1
+      - no_proxy=127.0.0.1,localhost
+    sysctls:
+      - net.ipv4.ping_group_range=0 2147483647
+    # Runs as the unprivileged user 1000:1000
+    # from the start; no root phase. The image
+    # is the upstream busybox variant holding
+    # the prober binary; it writes only the
+    # seeded target list under /config, reads
+    # that file, and listens on the
+    # unprivileged port 9374, so no root
+    # operation is needed. No privileged mode,
+    # host networking, devices, cap_add or
+    # docker socket are used; the only extra
+    # is the namespaced ping_group_range sysctl
+    # explained above.
+    user: "1000:1000"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /config
+        if [ ! -f /config/smokeping_prober.yml ]; then printf '%s\n' 'targets:' '  - hosts: ["127.0.0.1"]' '    interval: 5s' '    network: ip4' '    protocol: udp' '    size: 56' > /config/smokeping_prober.yml; fi
+        exec /bin/smokeping_prober --config.file=/config/smokeping_prober.yml
+    # Healthcheck: /-/healthy answers 200 once
+    # the web server is up (there is no login).
+    # The image is the busybox variant, so wget
+    # is available. Proxy variables are unset
+    # first so the probe always goes directly
+    # to loopback even if the host environment
+    # defines a proxy.
+    healthcheck:
+      test: ["CMD-SHELL", "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; wget -q -O /dev/null http://127.0.0.1:9374/-/healthy || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+x-app-meta:
+  web:
+    port: 18980
+    protocol: http
